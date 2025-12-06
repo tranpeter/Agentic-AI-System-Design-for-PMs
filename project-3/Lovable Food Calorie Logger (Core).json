@@ -1,0 +1,444 @@
+{
+  "name": "Lovable Food Calorie Logger (Core)",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "lovable-food-log",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "id": "63847642-af5d-463f-8af3-1e38e9c3a5a0",
+      "name": "Lovable Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [
+        -432,
+        -96
+      ],
+      "webhookId": "d90f93f8-4e81-41e4-a6c6-b6e050027558",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "XwTMpJhPnrFlEmmD",
+          "name": "Header Auth account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "keepOnlySet": true,
+        "values": {
+          "string": [
+            {
+              "name": "user",
+              "value": "={{ $json.body.user }}"
+            },
+            {
+              "name": "meal",
+              "value": "={{ $json.body.meal }}"
+            },
+            {
+              "name": "imageUrl",
+              "value": "={{ $json.body.imageUrl }}"
+            },
+            {
+              "name": "date",
+              "value": "={{$now}}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "50cde530-8fd6-4e68-9fb4-1f8b4114fa77",
+      "name": "Normalize Payload",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 2,
+      "position": [
+        -208,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": ""
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({\n  model: \"gpt-4.1-mini\",\n  messages: [\n    {\n      role: \"system\",\n      content: \"You are a food recognition assistant. Look at the image and return a SHORT plain text food description suitable for sending to a nutrition API. Do not include any extra words.\"\n    },\n    {\n      role: \"user\",\n      content: [\n        {\n          type: \"text\",\n          text: \"Identify the main food item. Keep it short like 'grilled chicken salad' or 'pepperoni pizza'.\"\n        },\n        {\n          type: \"image_url\",\n          image_url: {\n            url: $node[\"Normalize Payload\"].json.imageUrl\n          }\n        }\n      ]\n    }\n  ],\n  max_tokens: 50\n}) }}",
+        "options": {}
+      },
+      "id": "f017782a-11d0-49af-9a36-d5bda36354ee",
+      "name": "Identify Food",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        16,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item;\nconst normalize = $node[\"Normalize Payload\"].json;\n\nlet foodQuery = 'unknown food';\ntry {\n  const choices = input.json.choices || [];\n  if (choices.length > 0 && choices[0].message && choices[0].message.content) {\n    foodQuery = choices[0].message.content.trim();\n  }\n} catch (e) {\n  // keep default\n}\n\nreturn [\n  {\n    json: {\n      user: normalize.user,\n      meal: normalize.meal,\n      date: normalize.date,\n      imageUrl: normalize.imageUrl,\n      foodQuery\n    }\n  }\n];"
+      },
+      "id": "40e11859-33c7-4a9d-959b-98512bca5aa8",
+      "name": "Extract Food Name",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        -96
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://api.calorieninjas.com/v1/nutrition",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "query",
+              "value": "={{ $json.foodQuery }}"
+            }
+          ]
+        },
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-Api-Key",
+              "value": "{{ $env.CALORIE_NINJA_API_KEY }}"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "f9dbe2f5-3dc4-4ee2-ae80-bd89e1bbfd4c",
+      "name": "Get Calories",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        16,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const input = $input.item;\nconst nutrition = input.json;\nconst context = $node[\"Extract Food Name\"].json;\n\n// ---- Date helpers ----\nfunction normalizeDate(raw) {\n  if (!raw) return null;\n\n  // If already in YYYY-MM-DD, accept as-is\n  if (/^\\d{4}-\\d{2}-\\d{2}$/.test(raw)) {\n    return raw;\n  }\n\n  // If ISO-like string with time part (e.g. 2025-12-05T22:04:57.863-06:00)\n  const isoMatch = raw.match(/^(\\d{4}-\\d{2}-\\d{2})T/);\n  if (isoMatch) {\n    return isoMatch[1];\n  }\n\n  // Fallback: try JS Date + en-CA\n  const d = new Date(raw);\n  if (Number.isNaN(d.getTime())) {\n    return null;             // invalid date\n  }\n\n  return d.toLocaleDateString('en-CA');\n}\n\nlet formattedDate = normalizeDate(context.date);\n\n// Optional: fallback if everything failed\nif (!formattedDate) {\n  formattedDate = new Date().toISOString().split(\"T\")[0];\n}\n\nlet calories = null;\ntry {\n  if (nutrition.items && nutrition.items.length > 0) {\n    calories = nutrition.items[0].calories;\n  }\n} catch (e) {\n  // leave as null\n}\n\nreturn [\n  {\n    json: {\n      user: context.user,\n      date: formattedDate,\n      meal: context.meal,\n      calories,\n      imageUrl: context.imageUrl,\n      foodName: context.foodQuery,\n      dateRaw: context.date\n    }\n  }\n];"
+      },
+      "id": "a0253799-0fb5-405c-a8c6-ee17166bd479",
+      "name": "Build Log Row",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "create",
+        "base": {
+          "__rl": true,
+          "value": "appWVxOjnWPFnuDH6",
+          "mode": "list",
+          "cachedResultName": "Maven",
+          "cachedResultUrl": "https://airtable.com/appWVxOjnWPFnuDH6"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblh3GZNT20SZF2P6",
+          "mode": "list",
+          "cachedResultName": "Nutrition",
+          "cachedResultUrl": "https://airtable.com/appWVxOjnWPFnuDH6/tblh3GZNT20SZF2P6"
+        },
+        "columns": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "foodName": "={{ $json.foodName }}",
+            "calories": "={{ $json.calories }}",
+            "user": "={{ $json.user }}",
+            "date": "={{ $json.date }}",
+            "meal": "={{ $json.meal }}",
+            "imageUrl": "={{ $json.imageUrl }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "user",
+              "displayName": "user",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "date",
+              "displayName": "date",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "dateTime",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "meal",
+              "displayName": "meal",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "calories",
+              "displayName": "calories",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "number",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "imageUrl",
+              "displayName": "imageUrl",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            },
+            {
+              "id": "foodName",
+              "displayName": "foodName",
+              "required": false,
+              "defaultMatch": false,
+              "canBeUsedToMatch": true,
+              "display": true,
+              "type": "string",
+              "readOnly": false,
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": false,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "typecast": true
+        }
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        464,
+        176
+      ],
+      "id": "3360c8e6-3489-4d6a-ad7a-c6099bba8a23",
+      "name": "Create a record",
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "0yLYuc1TQCsPABTH",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "search",
+        "base": {
+          "__rl": true,
+          "value": "appWVxOjnWPFnuDH6",
+          "mode": "list",
+          "cachedResultName": "Maven",
+          "cachedResultUrl": "https://airtable.com/appWVxOjnWPFnuDH6"
+        },
+        "table": {
+          "__rl": true,
+          "value": "tblh3GZNT20SZF2P6",
+          "mode": "list",
+          "cachedResultName": "Nutrition",
+          "cachedResultUrl": "https://airtable.com/appWVxOjnWPFnuDH6/tblh3GZNT20SZF2P6"
+        },
+        "filterByFormula": "=AND(   {user} = '{{ $node[\"Build Log Row\"].json.user }}',   IS_SAME({date}, '{{ $node[\"Build Log Row\"].json.date }}', 'day') )",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.airtable",
+      "typeVersion": 2.1,
+      "position": [
+        672,
+        176
+      ],
+      "id": "0b6d143e-dbd8-4cd5-96f1-62eafb861864",
+      "name": "Search records",
+      "credentials": {
+        "airtableTokenApi": {
+          "id": "0yLYuc1TQCsPABTH",
+          "name": "Airtable Personal Access Token account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Items from Airtable \"List\" (Get Daily Meals)\nconst items = $input.all();\n\n// Sum up calories across all returned records for that user+date\nlet dailyTotalCalories = 0;\n\nfor (const item of items) {\n  // Airtable returns data under item.json.fields.<fieldName>\n  const fields = item.json.fields || item.json;\n  const c = fields.calories ?? fields.Calories; // handle possible capitalization\n\n  if (typeof c === 'number') {\n    dailyTotalCalories += c;\n  }\n}\n\n// Get the per-meal calories from the Build Log Row node\nconst currentCalories = $node[\"Build Log Row\"].json.calories ?? null;\n\nreturn [\n  {\n    json: {\n      calories: currentCalories,\n      dailyTotalCalories\n    }\n  }\n];"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        176
+      ],
+      "id": "0f8666ac-a0c4-4fd7-bb2e-f442331d6a6a",
+      "name": "Build Response"
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.4,
+      "position": [
+        1104,
+        176
+      ],
+      "id": "7d9b9e5c-5922-4c07-8785-a36e833b4b6f",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Lovable Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize Payload": {
+      "main": [
+        [
+          {
+            "node": "Identify Food",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Identify Food": {
+      "main": [
+        [
+          {
+            "node": "Extract Food Name",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Food Name": {
+      "main": [
+        [
+          {
+            "node": "Get Calories",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Calories": {
+      "main": [
+        [
+          {
+            "node": "Build Log Row",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Log Row": {
+      "main": [
+        [
+          {
+            "node": "Create a record",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create a record": {
+      "main": [
+        [
+          {
+            "node": "Search records",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Search records": {
+      "main": [
+        [
+          {
+            "node": "Build Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Response": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "485af456-4463-48f1-acfa-d19bc6140e3f",
+  "meta": {
+    "templateCredsSetupCompleted": true,
+    "instanceId": "1392696cd21102dc5f49c5805aec089ed7985d07fbf40ee76bc10c4c8b9312ba"
+  },
+  "id": "cIR0Y5087KBkFsLd",
+  "tags": []
+}
